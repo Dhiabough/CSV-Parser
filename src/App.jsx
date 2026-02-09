@@ -16,7 +16,14 @@ import {
   Eye,
   EyeOff,
   FileCheck,
-  AlertCircle
+  AlertCircle,
+  Sparkles,
+  Replace,
+  ToggleLeft,
+  Quote,
+  AlignLeft,
+  ShoppingCart,
+  X
 } from 'lucide-react';
 import {
   detectSeparator,
@@ -26,6 +33,17 @@ import {
   generateCSV,
   getSeparatorLabel
 } from './utils/csvParser';
+import {
+  sanitizeMultilines,
+  fixDecimals,
+  translateBooleans,
+  quoteAllFields,
+  cleanForMedusa,
+  detectDecimalColumns,
+  detectBooleanColumns,
+  getTransformationStats,
+  generateCSVWithOptions
+} from './utils/transformations';
 
 const SEPARATORS = [',', ';', '\t', '|', ':'];
 
@@ -39,6 +57,13 @@ function App() {
   const [showOnlyErrors, setShowOnlyErrors] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
   const [expandedRows, setExpandedRows] = useState(new Set());
+  
+  // Transformation states
+  const [transformStats, setTransformStats] = useState(null);
+  const [appliedTransforms, setAppliedTransforms] = useState([]);
+  const [forceQuoting, setForceQuoting] = useState(false);
+  const [showColumnModal, setShowColumnModal] = useState(null); // 'decimal' | 'boolean' | null
+  const [selectedColumns, setSelectedColumns] = useState([]);
 
   const handleFileUpload = useCallback((event) => {
     const file = event.target.files[0];
@@ -138,17 +163,18 @@ function App() {
 
   const handleDownload = useCallback(() => {
     if (!analysisResult) return;
-    const csvContent = generateCSV(analysisResult.parsedData, separator);
+    const csvContent = generateCSVWithOptions(analysisResult.parsedData, separator, forceQuoting);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = fileName.replace('.csv', '_corrected.csv');
+    const suffix = appliedTransforms.length > 0 ? '_medusa_ready' : '_corrected';
+    link.download = fileName.replace('.csv', `${suffix}.csv`);
     link.click();
-  }, [analysisResult, separator, fileName]);
+  }, [analysisResult, separator, fileName, forceQuoting, appliedTransforms]);
 
   const handleCopy = useCallback(async () => {
     if (!analysisResult) return;
-    const csvContent = generateCSV(analysisResult.parsedData, separator);
+    const csvContent = generateCSVWithOptions(analysisResult.parsedData, separator, forceQuoting);
     try {
       await navigator.clipboard.writeText(csvContent);
       setCopySuccess(true);
@@ -156,7 +182,7 @@ function App() {
     } catch (err) {
       console.error('Failed to copy:', err);
     }
-  }, [analysisResult, separator]);
+  }, [analysisResult, separator, forceQuoting]);
 
   const handleReset = useCallback(() => {
     setFileContent(null);
@@ -164,6 +190,11 @@ function App() {
     setAnalysisResult(null);
     setAutoDetect(true);
     setExpandedRows(new Set());
+    setTransformStats(null);
+    setAppliedTransforms([]);
+    setForceQuoting(false);
+    setShowColumnModal(null);
+    setSelectedColumns([]);
   }, []);
 
   const toggleRowExpand = useCallback((rowNumber) => {
@@ -177,6 +208,73 @@ function App() {
       return newSet;
     });
   }, []);
+
+  // Update analysis with transformation stats
+  const updateStats = useCallback((newParsedData) => {
+    const stats = getTransformationStats(newParsedData);
+    setTransformStats(stats);
+  }, []);
+
+  // Transformation handlers
+  const handleSanitizeMultilines = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = sanitizeMultilines(analysisResult.parsedData);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'multilines']);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleFixDecimals = useCallback((columnIndices = null) => {
+    if (!analysisResult) return;
+    const transformed = fixDecimals(analysisResult.parsedData, columnIndices);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'decimals']);
+    setShowColumnModal(null);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleTranslateBooleans = useCallback((columnIndices = null) => {
+    if (!analysisResult) return;
+    const transformed = translateBooleans(analysisResult.parsedData, columnIndices);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'booleans']);
+    setShowColumnModal(null);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleQuoteAll = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = quoteAllFields(analysisResult.parsedData);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'quoting']);
+    setForceQuoting(true);
+  }, [analysisResult]);
+
+  const handleCleanForMedusa = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = cleanForMedusa(analysisResult.parsedData);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(['multilines', 'decimals', 'booleans', 'quoting']);
+    setForceQuoting(true);
+    setSeparator(','); // Medusa expects comma separator
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleConvertSeparator = useCallback((newSep) => {
+    setSeparator(newSep);
+    setAutoDetect(false);
+    setAppliedTransforms(prev => [...prev, 'separator']);
+  }, []);
+
+  // Open column selection modal
+  const openColumnModal = useCallback((type) => {
+    if (!analysisResult) return;
+    const columns = type === 'decimal' 
+      ? detectDecimalColumns(analysisResult.parsedData)
+      : detectBooleanColumns(analysisResult.parsedData);
+    setSelectedColumns(columns.map(c => c.index));
+    setShowColumnModal(type);
+  }, [analysisResult]);
 
   const filteredData = useMemo(() => {
     if (!analysisResult) return [];
@@ -444,6 +542,197 @@ function App() {
                 ))}
               </div>
             </div>
+
+            {/* Transformations Section */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-semibold text-slate-800 flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-purple-600" />
+                  Transformations
+                </h3>
+                {appliedTransforms.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500">Appliquées:</span>
+                    {appliedTransforms.includes('multilines') && (
+                      <span className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">Multilignes</span>
+                    )}
+                    {appliedTransforms.includes('decimals') && (
+                      <span className="px-2 py-0.5 bg-green-100 text-green-700 text-xs rounded-full">Décimales</span>
+                    )}
+                    {appliedTransforms.includes('booleans') && (
+                      <span className="px-2 py-0.5 bg-orange-100 text-orange-700 text-xs rounded-full">Booléens</span>
+                    )}
+                    {appliedTransforms.includes('quoting') && (
+                      <span className="px-2 py-0.5 bg-purple-100 text-purple-700 text-xs rounded-full">Guillemets</span>
+                    )}
+                    {appliedTransforms.includes('separator') && (
+                      <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded-full">Séparateur</span>
+                    )}
+                  </div>
+                )}
+              </div>
+              
+              {/* Individual transformation buttons */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+                <button
+                  onClick={handleSanitizeMultilines}
+                  disabled={appliedTransforms.includes('multilines')}
+                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                    appliedTransforms.includes('multilines')
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50'
+                  }`}
+                >
+                  <AlignLeft className="w-5 h-5" />
+                  <span className="text-xs font-medium text-center">Retours ligne → &lt;br&gt;</span>
+                </button>
+                
+                <button
+                  onClick={() => openColumnModal('decimal')}
+                  disabled={appliedTransforms.includes('decimals')}
+                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                    appliedTransforms.includes('decimals')
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-300 hover:border-green-400 hover:bg-green-50'
+                  }`}
+                >
+                  <Replace className="w-5 h-5" />
+                  <span className="text-xs font-medium text-center">Décimales , → .</span>
+                </button>
+                
+                <button
+                  onClick={() => openColumnModal('boolean')}
+                  disabled={appliedTransforms.includes('booleans')}
+                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                    appliedTransforms.includes('booleans')
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:bg-orange-50'
+                  }`}
+                >
+                  <ToggleLeft className="w-5 h-5" />
+                  <span className="text-xs font-medium text-center">VRAI/FAUX → true/false</span>
+                </button>
+                
+                <button
+                  onClick={handleQuoteAll}
+                  disabled={appliedTransforms.includes('quoting')}
+                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                    appliedTransforms.includes('quoting')
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-300 hover:border-purple-400 hover:bg-purple-50'
+                  }`}
+                >
+                  <Quote className="w-5 h-5" />
+                  <span className="text-xs font-medium text-center">Encapsuler " "</span>
+                </button>
+                
+                <button
+                  onClick={() => handleConvertSeparator(',')}
+                  disabled={separator === ','}
+                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                    separator === ','
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50'
+                  }`}
+                >
+                  <Replace className="w-5 h-5" />
+                  <span className="text-xs font-medium text-center">; → , (séparateur)</span>
+                </button>
+              </div>
+              
+              {/* Medusa Button - Prominent */}
+              <button
+                onClick={handleCleanForMedusa}
+                disabled={appliedTransforms.length >= 4}
+                className={`w-full flex items-center justify-center gap-3 px-6 py-3 rounded-lg font-semibold transition-all ${
+                  appliedTransforms.length >= 4
+                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white hover:from-purple-700 hover:to-indigo-700 shadow-lg hover:shadow-xl'
+                }`}
+              >
+                <ShoppingCart className="w-5 h-5" />
+                🛒 Nettoyer pour MedusaJS
+                <span className="text-xs opacity-75">(applique tout)</span>
+              </button>
+            </div>
+
+            {/* Column Selection Modal */}
+            {showColumnModal && (
+              <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+                <div className="bg-white rounded-xl shadow-2xl max-w-md w-full mx-4 p-6">
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-lg font-semibold text-slate-800">
+                      {showColumnModal === 'decimal' ? 'Colonnes numériques' : 'Colonnes booléennes'}
+                    </h3>
+                    <button
+                      onClick={() => setShowColumnModal(null)}
+                      className="p-1 text-slate-400 hover:text-slate-600 rounded"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                  
+                  <p className="text-sm text-slate-600 mb-4">
+                    {showColumnModal === 'decimal' 
+                      ? 'Sélectionnez les colonnes où convertir les virgules décimales en points.'
+                      : 'Sélectionnez les colonnes où convertir VRAI/FAUX en true/false.'
+                    }
+                  </p>
+                  
+                  <div className="space-y-2 max-h-60 overflow-y-auto mb-4">
+                    {analysisResult?.parsedData[0]?.cells.map((header, idx) => {
+                      const isAutoDetected = showColumnModal === 'decimal'
+                        ? detectDecimalColumns(analysisResult.parsedData).some(c => c.index === idx)
+                        : detectBooleanColumns(analysisResult.parsedData).some(c => c.index === idx);
+                      
+                      return (
+                        <label key={idx} className="flex items-center gap-3 p-2 rounded hover:bg-slate-50 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedColumns.includes(idx)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedColumns(prev => [...prev, idx]);
+                              } else {
+                                setSelectedColumns(prev => prev.filter(i => i !== idx));
+                              }
+                            }}
+                            className="w-4 h-4 text-indigo-600 border-slate-300 rounded focus:ring-indigo-500"
+                          />
+                          <span className="text-sm text-slate-700">{header || `Colonne ${idx + 1}`}</span>
+                          {isAutoDetected && (
+                            <span className="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-xs rounded-full">
+                              Auto-détecté
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  
+                  <div className="flex gap-3">
+                    <button
+                      onClick={() => setShowColumnModal(null)}
+                      className="flex-1 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (showColumnModal === 'decimal') {
+                          handleFixDecimals(selectedColumns.length > 0 ? selectedColumns : null);
+                        } else {
+                          handleTranslateBooleans(selectedColumns.length > 0 ? selectedColumns : null);
+                        }
+                      }}
+                      className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors"
+                    >
+                      Appliquer
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Data Preview Table */}
             <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">

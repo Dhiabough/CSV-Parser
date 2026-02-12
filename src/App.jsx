@@ -23,7 +23,10 @@ import {
   Quote,
   AlignLeft,
   ShoppingCart,
-  X
+  X,
+  Link,
+  GitMerge,
+  Shield
 } from 'lucide-react';
 import {
   detectSeparator,
@@ -42,7 +45,16 @@ import {
   detectDecimalColumns,
   detectBooleanColumns,
   getTransformationStats,
-  generateCSVWithOptions
+  generateCSVWithOptions,
+  fixInvalidQuotes,
+  fixProductHandles,
+  propagateParentToVariations,
+  countInvalidQuotes,
+  countInvalidHandles,
+  countParentRows,
+  detectPropagationColumns,
+  removeTrailingEmptyRows,
+  countTrailingEmptyRows
 } from './utils/transformations';
 
 const SEPARATORS = [',', ';', '\t', '|', ':'];
@@ -250,11 +262,78 @@ function App() {
     setForceQuoting(true);
   }, [analysisResult]);
 
+  const handleFixInvalidQuotes = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = fixInvalidQuotes(analysisResult.parsedData);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'quotes']);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleFixHandles = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = fixProductHandles(analysisResult.parsedData);
+    setAnalysisResult({ ...analysisResult, parsedData: transformed });
+    setAppliedTransforms(prev => [...prev, 'handles']);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handlePropagateParent = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = propagateParentToVariations(analysisResult.parsedData);
+    const newErrors = transformed.flatMap(row => row.errors || []);
+    const newWarnings = transformed.flatMap(row => row.warnings || []);
+    setAnalysisResult({
+      ...analysisResult,
+      parsedData: transformed,
+      errors: newErrors,
+      warnings: newWarnings,
+      isValid: newErrors.length === 0,
+      stats: {
+        ...analysisResult.stats,
+        totalRows: transformed.length,
+        errorCount: newErrors.length,
+        warningCount: newWarnings.length
+      }
+    });
+    setAppliedTransforms(prev => [...prev, 'propagate']);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
+  const handleRemoveTrailingEmpty = useCallback(() => {
+    if (!analysisResult) return;
+    const transformed = removeTrailingEmptyRows(analysisResult.parsedData);
+    setAnalysisResult({
+      ...analysisResult,
+      parsedData: transformed,
+      stats: {
+        ...analysisResult.stats,
+        totalRows: transformed.length
+      }
+    });
+    setAppliedTransforms(prev => [...prev, 'trailing']);
+    updateStats(transformed);
+  }, [analysisResult, updateStats]);
+
   const handleCleanForMedusa = useCallback(() => {
     if (!analysisResult) return;
     const transformed = cleanForMedusa(analysisResult.parsedData);
-    setAnalysisResult({ ...analysisResult, parsedData: transformed });
-    setAppliedTransforms(['multilines', 'decimals', 'booleans', 'quoting']);
+    const newErrors = transformed.flatMap(row => row.errors || []);
+    const newWarnings = transformed.flatMap(row => row.warnings || []);
+    setAnalysisResult({
+      ...analysisResult,
+      parsedData: transformed,
+      errors: newErrors,
+      warnings: newWarnings,
+      isValid: newErrors.length === 0,
+      stats: {
+        ...analysisResult.stats,
+        totalRows: transformed.length,
+        errorCount: newErrors.length,
+        warningCount: newWarnings.length
+      }
+    });
+    setAppliedTransforms(['quotes', 'handles', 'propagate', 'multilines', 'decimals', 'booleans', 'quoting', 'trailing']);
     setForceQuoting(true);
     setSeparator(','); // Medusa expects comma separator
     updateStats(transformed);
@@ -551,8 +630,17 @@ function App() {
                   Transformations
                 </h3>
                 {appliedTransforms.length > 0 && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs text-slate-500">Appliquées:</span>
+                    {appliedTransforms.includes('quotes') && (
+                      <span className="px-2 py-0.5 bg-red-100 text-red-700 text-xs rounded-full">Guillemets invalides</span>
+                    )}
+                    {appliedTransforms.includes('handles') && (
+                      <span className="px-2 py-0.5 bg-cyan-100 text-cyan-700 text-xs rounded-full">Handles</span>
+                    )}
+                    {appliedTransforms.includes('propagate') && (
+                      <span className="px-2 py-0.5 bg-pink-100 text-pink-700 text-xs rounded-full">Parent→Variations</span>
+                    )}
                     {appliedTransforms.includes('multilines') && (
                       <span className="px-2 py-0.5 bg-blue-100 text-blue-700 text-xs rounded-full">Multilignes</span>
                     )}
@@ -568,91 +656,180 @@ function App() {
                     {appliedTransforms.includes('separator') && (
                       <span className="px-2 py-0.5 bg-indigo-100 text-indigo-700 text-xs rounded-full">Séparateur</span>
                     )}
+                    {appliedTransforms.includes('trailing') && (
+                      <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-xs rounded-full">Lignes vides</span>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Fixes Section - Problems */}
+              <div className="mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">🔧 Corrections de problèmes</p>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <button
+                    onClick={handleFixInvalidQuotes}
+                    disabled={appliedTransforms.includes('quotes')}
+                    className={`relative flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('quotes')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-red-400 hover:bg-red-50'
+                    }`}
+                  >
+                    <Shield className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Fix guillemets invalides</span>
+                    {analysisResult && !appliedTransforms.includes('quotes') && (() => {
+                      const count = countInvalidQuotes(analysisResult.parsedData);
+                      return count > 0 ? (
+                        <span className="absolute -top-2 -right-2 px-1.5 py-0.5 bg-red-500 text-white text-[10px] rounded-full font-bold">{count}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                  
+                  <button
+                    onClick={handleFixHandles}
+                    disabled={appliedTransforms.includes('handles')}
+                    className={`relative flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('handles')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-cyan-400 hover:bg-cyan-50'
+                    }`}
+                  >
+                    <Link className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Fix handles URL-safe</span>
+                    {analysisResult && !appliedTransforms.includes('handles') && (() => {
+                      const count = countInvalidHandles(analysisResult.parsedData);
+                      return count > 0 ? (
+                        <span className="absolute -top-2 -right-2 px-1.5 py-0.5 bg-cyan-500 text-white text-[10px] rounded-full font-bold">{count}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                  
+                  <button
+                    onClick={handlePropagateParent}
+                    disabled={appliedTransforms.includes('propagate')}
+                    className={`relative flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('propagate')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-pink-400 hover:bg-pink-50'
+                    }`}
+                  >
+                    <GitMerge className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Parent → Variations</span>
+                    <span className="text-[10px] text-slate-400 text-center leading-tight">Copier nom/desc + supprimer parent</span>
+                    {analysisResult && !appliedTransforms.includes('propagate') && (() => {
+                      const stats = countParentRows(analysisResult.parsedData);
+                      return stats.parents > 0 ? (
+                        <span className="absolute -top-2 -right-2 px-1.5 py-0.5 bg-pink-500 text-white text-[10px] rounded-full font-bold">{stats.parents}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                  
+                  <button
+                    onClick={handleRemoveTrailingEmpty}
+                    disabled={appliedTransforms.includes('trailing')}
+                    className={`relative flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('trailing')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-amber-400 hover:bg-amber-50'
+                    }`}
+                  >
+                    <Trash2 className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Supprimer lignes vides</span>
+                    {analysisResult && !appliedTransforms.includes('trailing') && (() => {
+                      const count = countTrailingEmptyRows(analysisResult.parsedData);
+                      return count > 0 ? (
+                        <span className="absolute -top-2 -right-2 px-1.5 py-0.5 bg-amber-500 text-white text-[10px] rounded-full font-bold">{count}</span>
+                      ) : null;
+                    })()}
+                  </button>
+                </div>
+              </div>
               
-              {/* Individual transformation buttons */}
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
-                <button
-                  onClick={handleSanitizeMultilines}
-                  disabled={appliedTransforms.includes('multilines')}
-                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
-                    appliedTransforms.includes('multilines')
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50'
-                  }`}
-                >
-                  <AlignLeft className="w-5 h-5" />
-                  <span className="text-xs font-medium text-center">Retours ligne → &lt;br&gt;</span>
-                </button>
-                
-                <button
-                  onClick={() => openColumnModal('decimal')}
-                  disabled={appliedTransforms.includes('decimals')}
-                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
-                    appliedTransforms.includes('decimals')
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-300 hover:border-green-400 hover:bg-green-50'
-                  }`}
-                >
-                  <Replace className="w-5 h-5" />
-                  <span className="text-xs font-medium text-center">Décimales , → .</span>
-                </button>
-                
-                <button
-                  onClick={() => openColumnModal('boolean')}
-                  disabled={appliedTransforms.includes('booleans')}
-                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
-                    appliedTransforms.includes('booleans')
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:bg-orange-50'
-                  }`}
-                >
-                  <ToggleLeft className="w-5 h-5" />
-                  <span className="text-xs font-medium text-center">VRAI/FAUX → true/false</span>
-                </button>
-                
-                <button
-                  onClick={handleQuoteAll}
-                  disabled={appliedTransforms.includes('quoting')}
-                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
-                    appliedTransforms.includes('quoting')
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-300 hover:border-purple-400 hover:bg-purple-50'
-                  }`}
-                >
-                  <Quote className="w-5 h-5" />
-                  <span className="text-xs font-medium text-center">Encapsuler " "</span>
-                </button>
-                
-                <button
-                  onClick={() => handleConvertSeparator(',')}
-                  disabled={separator === ','}
-                  className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
-                    separator === ','
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50'
-                  }`}
-                >
-                  <Replace className="w-5 h-5" />
-                  <span className="text-xs font-medium text-center">; → , (séparateur)</span>
-                </button>
+              {/* Transformations Section */}
+              <div className="mb-4">
+                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">✨ Transformations de format</p>
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <button
+                    onClick={handleSanitizeMultilines}
+                    disabled={appliedTransforms.includes('multilines')}
+                    className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('multilines')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50'
+                    }`}
+                  >
+                    <AlignLeft className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Retours ligne → &lt;br&gt;</span>
+                  </button>
+                  
+                  <button
+                    onClick={() => openColumnModal('decimal')}
+                    disabled={appliedTransforms.includes('decimals')}
+                    className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('decimals')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-green-400 hover:bg-green-50'
+                    }`}
+                  >
+                    <Replace className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Décimales , → .</span>
+                  </button>
+                  
+                  <button
+                    onClick={() => openColumnModal('boolean')}
+                    disabled={appliedTransforms.includes('booleans')}
+                    className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('booleans')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:bg-orange-50'
+                    }`}
+                  >
+                    <ToggleLeft className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">VRAI/FAUX → true/false</span>
+                  </button>
+                  
+                  <button
+                    onClick={handleQuoteAll}
+                    disabled={appliedTransforms.includes('quoting')}
+                    className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      appliedTransforms.includes('quoting')
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-purple-400 hover:bg-purple-50'
+                    }`}
+                  >
+                    <Quote className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">Encapsuler " "</span>
+                  </button>
+                  
+                  <button
+                    onClick={() => handleConvertSeparator(',')}
+                    disabled={separator === ','}
+                    className={`flex flex-col items-center gap-1 p-3 rounded-lg border transition-colors ${
+                      separator === ','
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400 hover:bg-indigo-50'
+                    }`}
+                  >
+                    <Replace className="w-5 h-5" />
+                    <span className="text-xs font-medium text-center">; → , (séparateur)</span>
+                  </button>
+                </div>
               </div>
               
               {/* Medusa Button - Prominent */}
               <button
                 onClick={handleCleanForMedusa}
-                disabled={appliedTransforms.length >= 4}
+                disabled={appliedTransforms.length >= 8}
                 className={`w-full flex items-center justify-center gap-3 px-6 py-3 rounded-lg font-semibold transition-all ${
-                  appliedTransforms.length >= 4
+                  appliedTransforms.length >= 8
                     ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
                     : 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white hover:from-purple-700 hover:to-indigo-700 shadow-lg hover:shadow-xl'
                 }`}
               >
                 <ShoppingCart className="w-5 h-5" />
                 🛒 Nettoyer pour MedusaJS
-                <span className="text-xs opacity-75">(applique tout)</span>
+                <span className="text-xs opacity-75">(applique tout: fixes + transformations)</span>
               </button>
             </div>
 

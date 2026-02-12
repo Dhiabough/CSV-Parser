@@ -51,7 +51,8 @@ export function preprocessContent(content) {
 
 export function detectSeparator(content) {
   const { content: processedContent } = preprocessContent(content);
-  const lines = processedContent.split(/\r?\n/).filter(line => line.trim());
+  // Use multiline-aware splitter to get logical rows for accurate separator detection
+  const lines = splitCSVIntoLogicalRows(processedContent).filter(line => line.trim());
   if (lines.length === 0) return ',';
 
   const firstLines = lines.slice(0, Math.min(10, lines.length));
@@ -130,9 +131,64 @@ export function parseCSVLine(line, separator) {
   return cells;
 }
 
+/**
+ * Split CSV content into logical rows, properly handling multiline quoted fields.
+ * Instead of a naive split by \n, this parses character-by-character and tracks
+ * whether we are inside a quoted field to avoid splitting on newlines within quotes.
+ */
+export function splitCSVIntoLogicalRows(content, separator) {
+  const rows = [];
+  let currentRow = '';
+  let inQuotes = false;
+  let i = 0;
+
+  while (i < content.length) {
+    const char = content[i];
+
+    if (char === '"') {
+      // Handle escaped quotes ("") inside quoted field
+      if (inQuotes && i + 1 < content.length && content[i + 1] === '"') {
+        currentRow += '""';
+        i += 2;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      currentRow += char;
+      i++;
+      continue;
+    }
+
+    // Only treat \n or \r\n as row boundary if NOT inside quotes
+    if (!inQuotes && (char === '\n' || char === '\r')) {
+      // Handle \r\n
+      if (char === '\r' && i + 1 < content.length && content[i + 1] === '\n') {
+        i++; // skip the \n part of \r\n
+      }
+      // End of logical row
+      rows.push(currentRow);
+      currentRow = '';
+      i++;
+      continue;
+    }
+
+    currentRow += char;
+    i++;
+  }
+
+  // Don't forget the last row
+  if (currentRow.length > 0) {
+    rows.push(currentRow);
+  }
+
+  return rows;
+}
+
 export function analyzeCSV(content, separator) {
   const { content: processedContent, wasUnwrapped } = preprocessContent(content);
-  const lines = processedContent.split(/\r?\n/);
+  
+  // Use the new multiline-aware row splitter instead of naive split
+  const logicalRows = splitCSVIntoLogicalRows(processedContent, separator);
+  
   const errors = [];
   const warnings = [];
   const parsedData = [];
@@ -140,7 +196,8 @@ export function analyzeCSV(content, separator) {
   let headerColumnCount = 0;
   let hasHeader = true;
 
-  const nonEmptyLines = lines.map((line, idx) => ({ line, originalIndex: idx }))
+  const nonEmptyRows = logicalRows
+    .map((row, idx) => ({ line: row, originalIndex: idx }))
     .filter(item => item.line.trim().length > 0);
   
   if (wasUnwrapped) {
@@ -153,7 +210,7 @@ export function analyzeCSV(content, separator) {
     });
   }
 
-  if (nonEmptyLines.length === 0) {
+  if (nonEmptyRows.length === 0) {
     return {
       isValid: false,
       errors: [{ row: 0, col: null, type: 'empty_file', message: 'Le fichier est vide', severity: 'error' }],
@@ -164,9 +221,9 @@ export function analyzeCSV(content, separator) {
     };
   }
 
-  nonEmptyLines.forEach((item, index) => {
+  nonEmptyRows.forEach((item, index) => {
     const { line, originalIndex } = item;
-    const rowNumber = originalIndex + 1;
+    const rowNumber = index + 1; // Use sequential numbering for logical rows
     const cells = parseCSVLine(line, separator);
 
     if (index === 0) {
@@ -233,17 +290,6 @@ export function analyzeCSV(content, separator) {
         });
       }
 
-      if (cell.includes(separator) && !line.includes(`"${cell}"`)) {
-        rowWarnings.push({
-          row: rowNumber,
-          col: colIndex + 1,
-          type: 'unquoted_separator',
-          message: `Le séparateur apparaît dans une cellule non quotée (colonne ${colIndex + 1})`,
-          severity: 'warning',
-          suggestion: 'Entourer la valeur de guillemets'
-        });
-      }
-
       if (cell.trim() === '' && cell.length > 0) {
         rowWarnings.push({
           row: rowNumber,
@@ -269,7 +315,7 @@ export function analyzeCSV(content, separator) {
     });
   });
 
-  const emptyRowCount = lines.length - nonEmptyLines.length;
+  const emptyRowCount = logicalRows.length - nonEmptyRows.length;
 
   return {
     isValid: errors.length === 0,
@@ -278,7 +324,7 @@ export function analyzeCSV(content, separator) {
     parsedData,
     headerColumnCount,
     stats: {
-      totalRows: nonEmptyLines.length,
+      totalRows: nonEmptyRows.length,
       totalColumns: headerColumnCount,
       emptyRows: emptyRowCount,
       errorCount: errors.length,
